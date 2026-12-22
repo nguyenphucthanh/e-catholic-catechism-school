@@ -67,6 +67,8 @@ export const listPrograms = query({
 
     // Filter by status
     if (args.status) {
+      // Accepted staleness: cached status filter may lag a day boundary until the next write.
+      // eslint-disable-next-line @convex-dev/no-time-or-random-in-queries
       const today = new Date().toISOString().split('T')[0]
       programs = programs.filter(
         (p) => getProgramStatus(p.dateStart, p.dateEnd, today) === args.status,

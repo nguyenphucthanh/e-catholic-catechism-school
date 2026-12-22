@@ -208,9 +208,7 @@ describe('ImportStep6Import', () => {
 
     render(
       <ImportStep6Import
-        validatedRows={[
-          row({ coerced: { fullName: 'Alice', ...extra } as any }),
-        ]}
+        validatedRows={[row({ coerced: { fullName: 'Alice', ...extra } })]}
         target="students"
         relationshipBySlot={{}}
         contactTypeByField={{}}

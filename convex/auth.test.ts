@@ -1662,3 +1662,134 @@ describe('auth sessions', () => {
     })
   })
 })
+
+// ─── verify-outside-the-mutation split ───────────────────────────────────────
+
+describe('login/changePassword split mutations', () => {
+  const seed = async (extra: Record<string, unknown> = {}) => {
+    const t = authedConvexTest(schema, modules)
+    const caller = await seedCaller(t, 'GLV_SPLIT', 'rightPass1', extra)
+    const getAccount = () =>
+      t.run((ctx) => ctx.db.get('accounts', caller.accountId))
+    return { t, getAccount, ...caller }
+  }
+
+  test('beginLogin without completion still locks the account', async () => {
+    const { t, getAccount } = await seed()
+    const begin = () =>
+      t.mutation(internal.auth.beginLogin, { loginId: 'GLV_SPLIT' })
+
+    for (let i = 0; i < MAX_FAILED_LOGIN_ATTEMPTS; i++) {
+      expect(await begin()).not.toBeNull()
+    }
+    expect(await begin()).toBeNull()
+
+    const account = await getAccount()
+    expect(account?.failedLoginAttempts).toBe(MAX_FAILED_LOGIN_ATTEMPTS)
+    expect(account?.lockoutUntil).toBeGreaterThan(Date.now())
+  })
+
+  test.each([
+    ['passwordHash changed', { passwordHash: 'changed' }],
+    ['account was deactivated', { isActive: false }],
+    ['account was deleted', { isDeleted: true }],
+  ])(
+    'completeLogin returns null when the %s after beginLogin',
+    async (_name, change) => {
+      const { t, accountId, getAccount } = await seed()
+      const attempt = await t.mutation(internal.auth.beginLogin, {
+        loginId: 'GLV_SPLIT',
+      })
+      await t.run((ctx) => ctx.db.patch('accounts', accountId, change))
+
+      const result = await t.mutation(internal.auth.completeLogin, {
+        accountId,
+        verifiedHash: attempt!.passwordHash,
+        upgradedHash: 'must-not-be-written',
+        secretHash: 'secret-hash',
+      })
+
+      expect(result).toBeNull()
+      const account = await getAccount()
+      expect(account?.failedLoginAttempts).toBe(1)
+      expect(account?.lastLoginAt).toBeUndefined()
+      expect(account?.passwordHash).not.toBe('must-not-be-written')
+      // only the session seeded by seedCaller
+      const sessions = await t.run((ctx) => ctx.db.query('sessions').collect())
+      expect(sessions).toHaveLength(1)
+    },
+  )
+
+  test('login upgrades a legacy SHA-256 hash to bcrypt', async () => {
+    const legacyHash = await sha256Hex('rightPass1')
+    const { t, getAccount } = await seed({ passwordHash: legacyHash })
+    const login = () =>
+      t.action(api.auth.loginWithRecaptcha, {
+        loginId: 'GLV_SPLIT',
+        password: 'rightPass1',
+      })
+
+    await login()
+
+    expect((await getAccount())?.passwordHash).toMatch(/^\$2/)
+    await expect(login()).resolves.toMatchObject({ loginId: 'GLV_SPLIT' })
+  })
+
+  test('completeChangePassword returns false when the hash changed', async () => {
+    const { t, accountId, sid, as, getAccount } = await seed({
+      mustChangePassword: true,
+    })
+    const otherSid = await t.run((ctx) =>
+      ctx.db.insert('sessions', {
+        accountId,
+        secretHash: 'y',
+        expiresAt: Date.now() + 60_000,
+      }),
+    )
+    const attempt = await as.mutation(internal.auth.beginChangePassword, {})
+    if (!attempt.success) throw new Error(attempt.error)
+    await t.run((ctx) =>
+      ctx.db.patch('accounts', accountId, { passwordHash: 'reset-by-admin' }),
+    )
+
+    const committed = await as.mutation(internal.auth.completeChangePassword, {
+      verifiedHash: attempt.passwordHash,
+      newHash: 'must-not-be-written',
+    })
+
+    expect(committed).toBe(false)
+    const account = await getAccount()
+    expect(account?.passwordHash).toBe('reset-by-admin')
+    expect(account?.mustChangePassword).toBe(true)
+    expect(account?.failedLoginAttempts).toBe(1)
+    for (const id of [sid, otherSid]) {
+      const session = await t.run((ctx) => ctx.db.get('sessions', id))
+      expect(session?.revokedAt).toBeUndefined()
+    }
+  })
+
+  test.each([
+    ['same as current', 'rightPass1', AUTH_ERRORS.NEW_PASSWORD_SAME_AS_CURRENT],
+    ['against policy', 'short', AUTH_ERRORS.PASSWORD_INVALID],
+  ])(
+    'a new password %s still clears the attempt counter',
+    async (_name, newPassword, error) => {
+      const { as, getAccount } = await seed({
+        failedLoginAttempts: MAX_FAILED_LOGIN_ATTEMPTS - 1,
+        lastFailedLoginAt: Date.now(),
+      })
+
+      await expect(
+        as.action(api.auth.changePassword, {
+          oldPassword: 'rightPass1',
+          newPassword,
+        }),
+      ).rejects.toThrow(error)
+
+      const account = await getAccount()
+      expect(account?.failedLoginAttempts).toBe(0)
+      expect(account?.lastFailedLoginAt).toBeUndefined()
+      expect(account?.lockoutUntil).toBeUndefined()
+    },
+  )
+})

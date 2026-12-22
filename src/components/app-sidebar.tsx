@@ -1,4 +1,3 @@
-import * as React from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   ArrowBigUpDash,
@@ -60,6 +59,7 @@ import {
 import { api } from '../../convex/_generated/api'
 import { Separator } from './ui/separator'
 import { ProfileAvatar } from './custom/profile-avatar'
+import type * as React from 'react'
 import type { AuthUser } from '~/lib/auth'
 import type { LucideIcon } from 'lucide-react'
 

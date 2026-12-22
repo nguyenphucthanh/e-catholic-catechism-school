@@ -1,7 +1,7 @@
-import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { MessageCircle, Share2 } from 'lucide-react'
 import { Button } from '~/components/ui/button'
+import type * as React from 'react'
 
 export interface ProgramLink {
   type: 'social' | 'im'

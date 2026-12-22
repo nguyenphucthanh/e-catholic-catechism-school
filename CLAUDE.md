@@ -4,19 +4,26 @@
 
 **IMPORTANT**: Before writing, reviewing, or refactoring any code, consult the `karpathy-guidelines` skill — avoids overcomplication, keeps changes surgical, surfaces assumptions.
 
-<!-- convex-ai-start -->
+<!-- BEGIN:convex-agent-rules -->
 
-This project uses [Convex](https://convex.dev) as its backend.
+## This is NOT the Convex you know
 
-When working on Convex code, **always read
-`convex/_generated/ai/guidelines.md` first** for important guidelines on
-how to correctly use Convex APIs and patterns. The file contains rules that
-override what you may have learned about Convex from training data.
+<!-- prettier-ignore -->
+This version of Convex may differ from your training data: APIs, conventions and
+recommended components may all have changed. Before writing any Convex code,
+read `node_modules/convex/docs/what-to-use-when.md` first, then the relevant
+guide in `node_modules/convex/docs/`. They match the installed version.
 
-Convex agent skills for common tasks can be installed by running
-`npx convex ai-files install`.
+<!-- prettier-ignore -->
+If your user has no Convex account, `npx convex dev` runs a backend on this
+machine only. To put the app online without an account, follow
+`node_modules/convex/docs/auth.md`.
 
-<!-- convex-ai-end -->
+`npx convex dev` adds this block back if it's removed, so commit it with your
+work.
+
+<!-- To turn this off, run npx convex ai-files disable. -->
+<!-- END:convex-agent-rules -->
 
 - **Convex cost first**: Project must stay on Convex free tier. When writing/updating any Convex query/mutation/action, treat database I/O (documents + bytes read/written), function calls, and subscription re-runs as primary design constraints, not afterthoughts.
   - **Before implementing**, estimate cost: reads per call × call frequency × reactive re-runs. Red flags: `.collect()` on unbounded/growing tables, N+1 lookups per row, full-table scans or `.filter()` instead of indexes, large payloads returned to client, hot docs written frequently (re-runs every subscriber), per-row counts/aggregates computed on read.

@@ -83,59 +83,67 @@ const failureValidator = v.object({
 const DUMMY_BCRYPT_HASH =
   '$2b$12$yUQbje46dyzBg1qndMObhO1NBSb6ceuOFA1JF0lB988L8jjHPfRXu'
 
-export const attemptLogin = internalMutation({
-  args: {
-    loginId: v.string(),
-    password: v.string(),
-    secretHash: v.string(),
-  },
+// bcrypt is far too slow for the 1s mutation limit, so passwords are verified
+// and hashed in actions; the mutations around them only touch the database.
+// The attempt is counted as failed *before* verification and cleared on
+// success, so parallel guesses can't outrun the lockout.
+export const beginLogin = internalMutation({
+  args: { loginId: v.string() },
   returns: v.union(
-    v.object({ success: v.literal(true), result: loginResultValidator }),
-    failureValidator,
+    v.null(),
+    v.object({ accountId: v.id('accounts'), passwordHash: v.string() }),
   ),
-  handler: async (
-    ctx,
-    { loginId, password, secretHash },
-  ): Promise<
-    { success: true; result: LoginResult } | { success: false; error: string }
-  > => {
+  handler: async (ctx, { loginId }) => {
     const account = await ctx.db
       .query('accounts')
       .withIndex('by_login_id', (q) => q.eq('loginId', loginId))
       .unique()
-
-    if (!account || !account.isActive || account.isDeleted) {
-      // Burn the same bcrypt time as a real check so response time doesn't
-      // reveal which loginIds exist.
-      await verifyPassword(password, DUMMY_BCRYPT_HASH)
-      return { success: false, error: AUTH_ERRORS.INVALID_CREDENTIALS }
-    }
-
     const now = Date.now()
-    // Locked accounts answer exactly like a wrong password (same error, same
-    // bcrypt cost) so lockout can't be used to confirm a loginId exists.
-    if (account.lockoutUntil && account.lockoutUntil > now) {
-      await verifyPassword(password, DUMMY_BCRYPT_HASH)
-      return { success: false, error: AUTH_ERRORS.INVALID_CREDENTIALS }
+
+    if (
+      !account ||
+      !account.isActive ||
+      account.isDeleted ||
+      (account.lockoutUntil && account.lockoutUntil > now)
+    ) {
+      return null
     }
 
-    const { valid, legacy } = await verifyPassword(
-      password,
-      account.passwordHash,
-    )
+    await recordFailedAttempt(ctx, account, now)
+    return { accountId: account._id, passwordHash: account.passwordHash }
+  },
+})
 
-    if (!valid) {
-      await recordFailedAttempt(ctx, account, now)
-      return { success: false, error: AUTH_ERRORS.INVALID_CREDENTIALS }
+export const completeLogin = internalMutation({
+  args: {
+    accountId: v.id('accounts'),
+    verifiedHash: v.string(),
+    upgradedHash: v.optional(v.string()),
+    secretHash: v.string(),
+  },
+  returns: v.union(v.null(), loginResultValidator),
+  handler: async (
+    ctx,
+    { accountId, verifiedHash, upgradedHash, secretHash },
+  ): Promise<LoginResult | null> => {
+    const account = await ctx.db.get('accounts', accountId)
+    // The account may have changed while the password was being verified.
+    if (
+      !account ||
+      !account.isActive ||
+      account.isDeleted ||
+      account.passwordHash !== verifiedHash
+    ) {
+      return null
     }
 
     // Reset failed attempts & lockout on successful login
     const updates: Partial<Doc<'accounts'>> = {
-      lastLoginAt: now,
+      lastLoginAt: Date.now(),
       ...RESET_LOCKOUT_FIELDS,
     }
-    if (legacy) {
-      updates.passwordHash = await hashPassword(password)
+    if (upgradedHash) {
+      updates.passwordHash = upgradedHash
     }
     await ctx.db.patch('accounts', account._id, updates)
 
@@ -152,17 +160,14 @@ export const attemptLogin = internalMutation({
       )
       if (!catechist) throw new Error(AUTH_ERRORS.USER_NOT_FOUND)
       return {
-        success: true,
-        result: {
-          accountType: 'catechist',
-          userDocId: account.userRefId,
-          loginId: account.loginId,
-          memberId: catechist.memberId,
-          fullName: catechist.fullName,
-          role: catechist.role,
-          mustChangePassword,
-          sessionId,
-        },
+        accountType: 'catechist',
+        userDocId: account.userRefId,
+        loginId: account.loginId,
+        memberId: catechist.memberId,
+        fullName: catechist.fullName,
+        role: catechist.role,
+        mustChangePassword,
+        sessionId,
       }
     } else {
       const student = await ctx.db.get(
@@ -171,17 +176,14 @@ export const attemptLogin = internalMutation({
       )
       if (!student) throw new Error(AUTH_ERRORS.USER_NOT_FOUND)
       return {
-        success: true,
-        result: {
-          accountType: 'student',
-          userDocId: account.userRefId,
-          loginId: account.loginId,
-          memberId: student.studentCode,
-          fullName: student.fullName,
-          role: null,
-          mustChangePassword,
-          sessionId,
-        },
+        accountType: 'student',
+        userDocId: account.userRefId,
+        loginId: account.loginId,
+        memberId: student.studentCode,
+        fullName: student.fullName,
+        role: null,
+        mustChangePassword,
+        sessionId,
       }
     }
   },
@@ -307,82 +309,90 @@ export const loginWithRecaptcha = action({
       }
     }
 
+    const account = await ctx.runMutation(internal.auth.beginLogin, { loginId })
+
+    // Unknown, inactive and locked accounts burn the same bcrypt time and get
+    // the same error as a wrong password, so none of them can be told apart.
+    const { valid, legacy } = await verifyPassword(
+      password,
+      account?.passwordHash ?? DUMMY_BCRYPT_HASH,
+    )
+    if (!account || !valid) {
+      throw new Error(AUTH_ERRORS.INVALID_CREDENTIALS)
+    }
+
     const { secret, secretHash } = await newSessionSecret()
-    const outcome:
-      | { success: true; result: LoginResult }
-      | { success: false; error: string } = await ctx.runMutation(
-      internal.auth.attemptLogin,
+    const result: LoginResult | null = await ctx.runMutation(
+      internal.auth.completeLogin,
       {
-        loginId,
-        password,
+        accountId: account.accountId,
+        verifiedHash: account.passwordHash,
+        upgradedHash: legacy ? hashPassword(password) : undefined,
         secretHash,
       },
     )
-
-    if (!outcome.success) {
-      throw new Error(outcome.error)
+    if (!result) {
+      throw new Error(AUTH_ERRORS.INVALID_CREDENTIALS)
     }
 
-    return { ...outcome.result, sessionSecret: secret }
+    return { ...result, sessionSecret: secret }
   },
 })
 
-// Split into internalMutation + action (like login) so failed attempts are
-// persisted for lockout instead of rolled back by the throw.
-export const attemptChangePassword = internalMutation({
-  args: {
-    oldPassword: v.string(),
-    newPassword: v.string(),
-  },
-  returns: v.union(v.object({ success: v.literal(true) }), failureValidator),
-  handler: async (
-    ctx,
-    { oldPassword, newPassword },
-  ): Promise<{ success: true } | { success: false; error: string }> => {
+// Same split as login: count the attempt, verify in the action, then commit.
+export const beginChangePassword = internalMutation({
+  args: {},
+  returns: v.union(
+    v.object({
+      success: v.literal(true),
+      passwordHash: v.string(),
+      locksOnFailure: v.boolean(),
+    }),
+    failureValidator,
+  ),
+  handler: async (ctx) => {
     // Only the logged-in user's own account (identity propagates from the action).
     const me = await getAuthedRequester(ctx)
     const account = await ctx.db.get('accounts', me.session.accountId)
 
     if (!account || !account.isActive || account.isDeleted) {
-      return { success: false, error: AUTH_ERRORS.INVALID_CREDENTIALS }
+      return {
+        success: false as const,
+        error: AUTH_ERRORS.INVALID_CREDENTIALS,
+      }
     }
 
     const now = Date.now()
     if (account.lockoutUntil && account.lockoutUntil > now) {
-      return { success: false, error: AUTH_ERRORS.ACCOUNT_LOCKED }
+      return { success: false as const, error: AUTH_ERRORS.ACCOUNT_LOCKED }
     }
 
-    // Same cap as login, so an oversized value can't burn bcrypt CPU.
-    const valid =
-      oldPassword.length <= MAX_LOGIN_PASSWORD_LENGTH &&
-      (await verifyPassword(oldPassword, account.passwordHash)).valid
-    if (!valid) {
-      const locked = await recordFailedAttempt(ctx, account, now)
-      return {
-        success: false,
-        error: locked
-          ? AUTH_ERRORS.ACCOUNT_LOCKED
-          : AUTH_ERRORS.CURRENT_PASSWORD_INCORRECT,
-      }
+    const locksOnFailure = await recordFailedAttempt(ctx, account, now)
+    return {
+      success: true as const,
+      passwordHash: account.passwordHash,
+      locksOnFailure,
     }
+  },
+})
 
-    // Checked after verifying oldPassword so it can't be used to probe the password.
-    if (newPassword === oldPassword) {
-      return { success: false, error: AUTH_ERRORS.NEW_PASSWORD_SAME_AS_CURRENT }
-    }
-    if (!isPasswordPolicyValid(newPassword)) {
-      return { success: false, error: AUTH_ERRORS.PASSWORD_INVALID }
-    }
+// Called once the old password is verified. Without newHash it only clears the
+// attempt counted by beginChangePassword (the new password was rejected).
+export const completeChangePassword = internalMutation({
+  args: { verifiedHash: v.string(), newHash: v.optional(v.string()) },
+  returns: v.boolean(),
+  handler: async (ctx, { verifiedHash, newHash }) => {
+    const me = await getAuthedRequester(ctx)
+    const account = await ctx.db.get('accounts', me.session.accountId)
+    if (!account || account.passwordHash !== verifiedHash) return false
 
-    const newHash = await hashPassword(newPassword)
     await ctx.db.patch('accounts', account._id, {
-      passwordHash: newHash,
-      mustChangePassword: false,
       ...RESET_LOCKOUT_FIELDS,
+      ...(newHash && { passwordHash: newHash, mustChangePassword: false }),
     })
     // Keep the caller's own session; sign out everywhere else.
-    await revokeSessions(ctx, account._id, me.session._id)
-    return { success: true }
+    if (newHash) await revokeSessions(ctx, account._id, me.session._id)
+    return true
   },
 })
 
@@ -392,11 +402,49 @@ export const changePassword = action({
     newPassword: v.string(),
   },
   returns: v.null(),
-  handler: async (ctx, args): Promise<null> => {
-    const outcome: { success: true } | { success: false; error: string } =
-      await ctx.runMutation(internal.auth.attemptChangePassword, args)
-    if (!outcome.success) {
-      throw new Error(outcome.error)
+  handler: async (ctx, { oldPassword, newPassword }): Promise<null> => {
+    const attempt:
+      | { success: true; passwordHash: string; locksOnFailure: boolean }
+      | { success: false; error: string } = await ctx.runMutation(
+      internal.auth.beginChangePassword,
+      {},
+    )
+    if (!attempt.success) {
+      throw new Error(attempt.error)
+    }
+
+    // Same cap as login, so an oversized value can't burn bcrypt CPU.
+    const valid =
+      oldPassword.length <= MAX_LOGIN_PASSWORD_LENGTH &&
+      (await verifyPassword(oldPassword, attempt.passwordHash)).valid
+    if (!valid) {
+      throw new Error(
+        attempt.locksOnFailure
+          ? AUTH_ERRORS.ACCOUNT_LOCKED
+          : AUTH_ERRORS.CURRENT_PASSWORD_INCORRECT,
+      )
+    }
+
+    // Checked after verifying oldPassword so it can't be used to probe the password.
+    const rejection =
+      newPassword === oldPassword
+        ? AUTH_ERRORS.NEW_PASSWORD_SAME_AS_CURRENT
+        : !isPasswordPolicyValid(newPassword)
+          ? AUTH_ERRORS.PASSWORD_INVALID
+          : null
+
+    const committed: boolean = await ctx.runMutation(
+      internal.auth.completeChangePassword,
+      {
+        verifiedHash: attempt.passwordHash,
+        newHash: rejection ? undefined : hashPassword(newPassword),
+      },
+    )
+    if (rejection) {
+      throw new Error(rejection)
+    }
+    if (!committed) {
+      throw new Error(AUTH_ERRORS.CURRENT_PASSWORD_INCORRECT)
     }
     return null
   },
@@ -475,10 +523,14 @@ export const attemptBreakGlassReset = internalMutation({
     loginId: v.string(),
     code: v.string(),
     newPassword: v.string(),
+    newHash: v.string(),
     breakGlassCode: v.string(),
   },
   returns: v.object({ success: v.boolean() }),
-  handler: async (ctx, { loginId, code, newPassword, breakGlassCode }) => {
+  handler: async (
+    ctx,
+    { loginId, code, newPassword, newHash, breakGlassCode },
+  ) => {
     const logFailure = () =>
       ctx.db.insert('breakGlassRecovery', {
         at: Date.now(),
@@ -532,7 +584,6 @@ export const attemptBreakGlassReset = internalMutation({
       return { success: false }
     }
 
-    const newHash = await hashPassword(newPassword)
     // Also clears the lockout: being locked out is why this path gets used.
     await ctx.db.patch('accounts', account._id, {
       passwordHash: newHash,
@@ -575,7 +626,13 @@ export const resetAdminPassword = internalAction({
 
     const result: { success: boolean } = await ctx.runMutation(
       internal.auth.attemptBreakGlassReset,
-      { loginId, code, newPassword, breakGlassCode },
+      {
+        loginId,
+        code,
+        newPassword,
+        newHash: hashPassword(newPassword),
+        breakGlassCode,
+      },
     )
 
     if (!result.success) {

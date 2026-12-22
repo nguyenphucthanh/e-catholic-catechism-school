@@ -24,7 +24,6 @@ import {
   UserIcon,
   Users,
 } from 'lucide-react'
-import * as React from 'react'
 import { useAuth } from '~/lib/auth'
 import { clientEnv } from '~/clientEnv'
 import { useRouteGuard } from '~/hooks/use-route-guard'
@@ -40,6 +39,7 @@ import { SaigonNotreDameScene } from '~/components/custom/saigon-notre-dame-scen
 import { LiquidGradientBackground } from '~/components/custom/liquid-gradient-background'
 import { cn } from '~/lib/utils'
 import { author, version } from '../../package.json'
+import type * as React from 'react'
 
 const GithubIcon = (props: React.SVGProps<SVGSVGElement>) => (
   <svg

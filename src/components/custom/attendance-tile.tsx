@@ -1,4 +1,3 @@
-import * as React from 'react'
 import {
   AlertCircle,
   AlertTriangle,
@@ -7,6 +6,7 @@ import {
   Clock,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import type * as React from 'react'
 
 export type AttendanceStatus =
   'present' | 'late' | 'unexcused_absence' | 'excused_absence'
