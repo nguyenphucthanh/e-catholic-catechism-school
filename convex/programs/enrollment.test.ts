@@ -186,9 +186,9 @@ describe('extracurricularPrograms — listEligiblePrograms', () => {
     expect(result[0].userEnrolled).toBe(false)
   })
 
-  test('returns all target programs when student has no primary class', async () => {
+  test('returns only unrestricted programs when student has no primary class', async () => {
     const t = authedConvexTest(schema, modules)
-    const studentId = await t.run(async (ctx) => {
+    const { studentId, unrestrictedId } = await t.run(async (ctx) => {
       const yearId = await seedActiveYear(ctx)
       const adminId = await seedAdmin(ctx)
       const branchA = await ctx.db.insert('branches', {
@@ -217,15 +217,16 @@ describe('extracurricularPrograms — listEligiblePrograms', () => {
         createdAt: Date.now(),
         isDeleted: false,
       })
-      return studentId
+      const unrestrictedId = await seedProgram(ctx, yearId, adminId)
+      return { studentId, unrestrictedId }
     })
 
     const result = await t.query(
       api.extracurricularPrograms.listEligiblePrograms,
       { studentRequesterId: studentId },
     )
-    // No primary class means branch filtering is skipped entirely.
-    expect(result.length).toBe(1)
+    // No primary class means branch-restricted programs are hidden.
+    expect(result.map((p) => p._id)).toEqual([unrestrictedId])
   })
 })
 

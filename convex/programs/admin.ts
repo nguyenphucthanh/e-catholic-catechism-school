@@ -1,4 +1,4 @@
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
 import { mutation, query } from '../_generated/server'
 import {
   assertCanManageProgram,
@@ -175,7 +175,9 @@ export const getProgramDetail = query({
         program,
       )
       if (!eligibility.eligible) {
-        throw new Error(
+        // ConvexError: production hides plain Error messages from the client,
+        // and the student page needs to tell this apart from a real failure.
+        throw new ConvexError(
           eligibility.reason || EXTRACURRICULAR_ERRORS.UNAUTHORIZED,
         )
       }
