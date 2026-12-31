@@ -6,6 +6,7 @@ import { describe, expect, test } from 'vitest'
 import { authedConvexTest } from '../../test-utils/authedConvexTest'
 import { api } from '../_generated/api'
 import schema from '../schema'
+import { EXTRACURRICULAR_ERRORS } from '../lib/errors'
 import type { Id } from '../_generated/dataModel'
 
 const modules = import.meta.glob('../**/*.ts')
@@ -1254,7 +1255,9 @@ describe('extracurricularPrograms — admin CRUD, list, detail', () => {
           programId,
           studentRequesterId: studentId,
         }),
-      ).rejects.toThrow()
+      ).rejects.toMatchObject({
+        data: EXTRACURRICULAR_ERRORS.TARGET_NOT_ELIGIBLE,
+      })
     })
 
     test('student with no primary class is unauthorized for a branch-scoped program', async () => {
@@ -1283,7 +1286,9 @@ describe('extracurricularPrograms — admin CRUD, list, detail', () => {
           programId,
           studentRequesterId: studentId,
         }),
-      ).rejects.toThrow()
+      ).rejects.toMatchObject({
+        data: EXTRACURRICULAR_ERRORS.BRANCH_NOT_ELIGIBLE,
+      })
     })
 
     test('student is unauthorized for a program scoped to a branch they are not in', async () => {
@@ -1335,7 +1340,9 @@ describe('extracurricularPrograms — admin CRUD, list, detail', () => {
           programId,
           studentRequesterId: studentId,
         }),
-      ).rejects.toThrow()
+      ).rejects.toMatchObject({
+        data: EXTRACURRICULAR_ERRORS.BRANCH_NOT_ELIGIBLE,
+      })
     })
   })
 

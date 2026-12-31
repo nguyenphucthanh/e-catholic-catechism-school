@@ -49,8 +49,8 @@ export const listEligiblePrograms = query({
 
     if (!academicYear) return []
 
-    // ponytail: list view uses lenient filtering (branch check skipped if no class)
-    // enrollProgram mutation uses strict checking via checkProgramEligibility
+    // Branch rule must match checkBranchEligibility, or the list links students
+    // to programs that getProgramDetail and enrollProgram reject.
     // Get student's primary class for this academic year
     const classRecord = await getStudentPrimaryClass(
       ctx,
@@ -73,13 +73,12 @@ export const listEligiblePrograms = query({
       (p) => p.target === 'student' || p.target === 'all',
     )
 
-    // Filter by branch eligibility (if student has a class)
-    if (classRecord) {
-      programs = programs.filter(
-        (p) =>
-          p.branches.length === 0 || p.branches.includes(classRecord.branchId),
-      )
-    }
+    // Filter by branch eligibility (no class = unrestricted programs only)
+    programs = programs.filter(
+      (p) =>
+        p.branches.length === 0 ||
+        (classRecord !== null && p.branches.includes(classRecord.branchId)),
+    )
 
     // Check enrollment status for each program
     const results = await Promise.all(

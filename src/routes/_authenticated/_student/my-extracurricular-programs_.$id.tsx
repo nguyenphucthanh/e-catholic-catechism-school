@@ -1,5 +1,6 @@
-import { createFileRoute, useParams } from '@tanstack/react-router'
+import { Link, createFileRoute, useParams } from '@tanstack/react-router'
 import { useQuery } from 'convex/react'
+import { ConvexError } from 'convex/values'
 import { useTranslation } from 'react-i18next'
 import { Tent } from 'lucide-react'
 import * as React from 'react'
@@ -8,6 +9,7 @@ import { getProgramStatus } from '~/../convex/lib/programStatus'
 import { useEnrollProgram } from '~/hooks/use-enroll-program'
 import { formatCurrency, formatDate } from '~/lib/locale'
 import { PageHeader } from '~/components/page-header'
+import { RouteError } from '~/components/route-error'
 import { Button } from '~/components/ui/button'
 import { Badge } from '~/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '~/components/ui/card'
@@ -21,12 +23,21 @@ import {
   DialogHeader,
   DialogTitle,
 } from '~/components/ui/dialog'
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from '~/components/ui/empty'
+import type { ErrorComponentProps } from '@tanstack/react-router'
 import type { Id } from '~/../convex/_generated/dataModel'
 
 export const Route = createFileRoute(
   '/_authenticated/_student/my-extracurricular-programs_/$id',
 )({
   component: MyExtracurricularProgramDetailPage,
+  errorComponent: ProgramDetailError,
   staticData: {
     crumbs: [
       {
@@ -37,6 +48,37 @@ export const Route = createFileRoute(
     ],
   },
 })
+
+// getProgramDetail throws ConvexError only when the student is not eligible.
+function ProgramDetailError(props: ErrorComponentProps) {
+  const { t } = useTranslation()
+
+  if (!(props.error instanceof ConvexError)) {
+    return <RouteError {...props} />
+  }
+
+  return (
+    <div className="space-y-4">
+      <PageHeader icon={Tent} title={t('extracurricular.title')} />
+      <Empty>
+        <EmptyHeader>
+          <EmptyTitle>{t('extracurricular.notEligibleTitle')}</EmptyTitle>
+          <EmptyDescription>
+            {t('extracurricular.notEligibleDescription')}
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button
+            nativeButton={false}
+            render={<Link to="/my-extracurricular-programs" />}
+          >
+            {t('extracurricular.backToPrograms')}
+          </Button>
+        </EmptyContent>
+      </Empty>
+    </div>
+  )
+}
 
 function MyExtracurricularProgramDetailPage() {
   const { t } = useTranslation()

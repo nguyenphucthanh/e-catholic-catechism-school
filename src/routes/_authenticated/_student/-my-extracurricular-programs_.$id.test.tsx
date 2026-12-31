@@ -7,6 +7,7 @@ import {
   within,
 } from '@testing-library/react'
 import { useMutation, useQuery } from 'convex/react'
+import { ConvexError } from 'convex/values'
 import { toast } from 'sonner'
 import { useAuth } from '~/lib/auth'
 import { Route } from './my-extracurricular-programs_.$id'
@@ -16,6 +17,11 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   return {
     ...(actual as Record<string, unknown>),
     useParams: () => ({ id: 'program1' }),
+    Link: ({ to, children, ...props }: any) => (
+      <a href={to} {...props}>
+        {children}
+      </a>
+    ),
   }
 })
 
@@ -27,6 +33,12 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('~/lib/auth', () => ({
   useAuth: vi.fn(),
+}))
+
+vi.mock('~/components/route-error', () => ({
+  RouteError: ({ error }: any) => (
+    <div data-testid="route-error">{error.message}</div>
+  ),
 }))
 
 vi.mock('~/components/custom/richtext-editor', () => ({
@@ -293,5 +305,38 @@ describe('MyExtracurricularProgramDetailPage component', () => {
         programId: 'program1',
       })
     })
+  })
+})
+
+describe('MyExtracurricularProgramDetailPage errorComponent', () => {
+  const ErrorComponent = (Route as any).options.errorComponent
+
+  test('shows the not-eligible state with a back link for a ConvexError', () => {
+    render(
+      <ErrorComponent
+        error={new ConvexError('EXTRACURRICULAR_BRANCH_NOT_ELIGIBLE')}
+        reset={vi.fn()}
+      />,
+    )
+
+    expect(
+      screen.getByText('extracurricular.notEligibleTitle'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('extracurricular.notEligibleDescription'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'extracurricular.backToPrograms' }),
+    ).toHaveAttribute('href', '/my-extracurricular-programs')
+    expect(screen.queryByTestId('route-error')).not.toBeInTheDocument()
+  })
+
+  test('falls back to RouteError for any other error', () => {
+    render(<ErrorComponent error={new Error('boom')} reset={vi.fn()} />)
+
+    expect(screen.getByTestId('route-error')).toHaveTextContent('boom')
+    expect(
+      screen.queryByText('extracurricular.notEligibleTitle'),
+    ).not.toBeInTheDocument()
   })
 })
